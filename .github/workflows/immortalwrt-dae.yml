@@ -207,6 +207,18 @@ jobs:
         # 这个 depends 会被 metadata.pl 搬到 PACKAGE_dae 上；它为 n 时
         # PACKAGE_dae 直接隐形，.config 里的 =y 会被 defconfig 静默丢弃。
         check "CONFIG_KERNEL_XDP_SOCKETS=y"
+        # kenzok8 上游 Makefile 漏了 $(BPF_DEPENDS)，本地包已补。它负责 select
+        # NEED_BPF_TOOLCHAIN；缺了它 USE_LLVM_BUILD 不会默认打开，bpf.mk 会把
+        # CLANG 设成 /invalid/clang，bpf-headers 编译必挂。
+        check "CONFIG_NEED_BPF_TOOLCHAIN=y"
+        if grep -qx "CONFIG_USE_LLVM_BUILD=y" .config \
+           || grep -qx "CONFIG_USE_LLVM_HOST=y" .config \
+           || grep -qx "CONFIG_USE_LLVM_PREBUILT=y" .config; then
+          echo "  OK   LLVM/BPF toolchain 已选中"
+        else
+          echo "::error::没有任何 USE_LLVM_* 被选中，include/bpf.mk 会用 /invalid/clang 编译 bpf-headers"
+          fail=1
+        fi
         # LuCI 面板：kenzok8 的 luci-app-daede（dae 后端）。它默认后端是 daed，
         # 必须显式选 dae 后端；面板自带中文 lmo，无独立 i18n 包。
         check "CONFIG_PACKAGE_luci-app-daede=y"

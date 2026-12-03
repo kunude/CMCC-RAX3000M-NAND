@@ -90,6 +90,15 @@ CONFIG_PACKAGE_luci-app-daede_dae=y             ← 后端选 dae（默认 daed�
 CONFIG_LUCI_LANG_zh_Hans=y
 ```
 
+另有一个更容易踩的坑：kenzok8 上游 `dae/Makefile` 的 `DEPENDS` 里**漏了
+`$(BPF_DEPENDS)`**。ImmortalWrt master 的 `include/bpf.mk` 靠这一项 select
+`NEED_BPF_TOOLCHAIN`，缺了它 `USE_LLVM_BUILD` 在非 BUILDBOT 构建里不会默认打开，
+`CLANG` 会退回 `/invalid/clang`，`bpf-headers` 直接报
+`LLVM/clang version too old. Minimum required: 12, found: .`。本仓库已在
+`package/dae/Makefile` 里补上 `$(BPF_DEPENDS)`，`diy-dae.sh` 和 workflow 的
+`make defconfig` 校验也会分别检查 `CONFIG_NEED_BPF_TOOLCHAIN=y` 和任意
+`CONFIG_USE_LLVM_*=y`，防止以后同步上游时把这个补丁丢掉。
+
 workflow 在 `make defconfig` 之后逐项核对以上符号，缺一项就以 `::error::` 失败；
 编译后从 `bin/targets/*/*/*.manifest` 确认 `dae`、`luci-app-daede` 真的进了镜像——
 **包编出来不等于装进固件**。

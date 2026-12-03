@@ -71,6 +71,14 @@ for f in "${DAE_MK}" "${DAEDE_MK}"; do
     [ -f "$f" ] || { echo "::error::找不到 $f（workflow 应先把 package/dae 与 package/luci-app-daede 拷进 openwrt/package/）"; exit 1; }
 done
 
+# kenzok8 上游 dae Makefile 的 DEPENDS 里没有 $(BPF_DEPENDS)。ImmortalWrt master
+# 靠它 select NEED_BPF_TOOLCHAIN，缺了它 include/bpf.mk 会把 CLANG 指向
+# /invalid/clang，bpf-headers 在 non-BUILDBOT 构建里必挂。本地包已补，这里防回归。
+if ! grep -q 'BPF_DEPENDS' "${DAE_MK}"; then
+    echo "::error::${DAE_MK} 缺少 \$(BPF_DEPENDS)，会导致 CLANG=/invalid/clang；请恢复本地补丁"
+    exit 1
+fi
+
 OLD_VER="$(sed -n 's/^PKG_VERSION:=//p' "${DAE_MK}")"
 echo "--- kenzok8 dae Makefile: ${OLD_VER:-未知} -> ${DAE_VER} ---"
 

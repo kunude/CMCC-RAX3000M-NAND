@@ -50,6 +50,9 @@ define Package/dae/Default
   URL:=https://github.com/daeuniverse/dae
 endef
 
+# ImmortalWrt master 靠 BPF_DEPENDS 里的 +@NEED_BPF_TOOLCHAIN 选中 LLVM 工具链；
+# kenzok8 上游 Makefile 少了这一项，non-BUILDBOT 下 USE_LLVM_BUILD 默认不开，
+# include/bpf.mk 会把 CLANG 设成 /invalid/clang，bpf-headers 直接编译失败。
 define Package/dae
   $(call Package/dae/Default)
   TITLE:=A lightweight and high-performance transparent proxy solution
@@ -57,7 +60,8 @@ define Package/dae
     +ca-bundle +kmod-sched-core +kmod-sched-bpf \
     +kmod-veth +v2ray-geoip +v2ray-geosite \
     +@KERNEL_XDP_SOCKETS \
-    +DAE_USE_VMLINUX_BTF:vmlinux-btf
+    +DAE_USE_VMLINUX_BTF:vmlinux-btf \
+    $(BPF_DEPENDS)
 endef
 
 define Package/dae/config
