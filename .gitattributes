@@ -1,2 +1,9 @@
 *.sh text eol=lf
 *.yml text eol=lf
+*.md text eol=lf
+*.config text eol=lf
+.gitattributes text eol=lf
+
+# kenzok8 dae / luci-app-daede 包：Makefile、init 脚本、shell CGI 都必须在
+# Linux 构建机上保持 LF（CRLF 会让 #!/bin/sh shebang 失效、patch 打不上）。
+package/** text eol=lf

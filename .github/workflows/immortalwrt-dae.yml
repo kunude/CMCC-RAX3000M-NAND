@@ -1,7 +1,8 @@
 name: immortalwrt-dae Builder
 
 # 在 ImmortalWrt master 上编译 RAX3000M(NAND) 固件，代理部分只装 dae
-# （把固件源自带的 dae 2.0.0 顶到上游最新正式版），不含 passwall / passwall2。
+# （源码用 kenzok8/small 的 dae，版本取 kenzok8/openwrt-daede 的 dae-src 最新 tarball），
+# 面板用配套的 luci-app-daede（dae 后端），不含 passwall / passwall2、也不含 daed。
 #
 # 与仓库里其它 workflow 的区别：
 #   1. CONFIG_FILE 换成 config/dae.config —— 从 passwall2.config 派生，
@@ -9,7 +10,7 @@ name: immortalwrt-dae Builder
 #      dns2socks / microsocks / ipt2socks / tcping / geoview）全部关掉
 #   2. DIY_P1_SH 换成 diy-dae-part1.sh —— feeds 不做任何定制，
 #      不删 feed 里的包、也不 git clone Openwrt-Passwall 那三个仓库
-#   3. DIY_P2_SH 换成 diy-dae.sh —— 改 dae 版本号/校验值 + 打开内核 BTF
+#   3. DIY_P2_SH 换成 diy-dae.sh —— 校验本地 kenzok8 包 + 写版本/hash + 打开内核 BTF
 #   4. 编译前多一步校验（dae 是否被选中、BTF 有没有真的开、passwall 有没有混进来），
 #      编译后再验一次产物
 #
@@ -24,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       dae_version:
-        description: 'dae 版本：留空或 latest = 自动取最新正式版；也可写 2.1.1 之类钉死'
+        description: 'dae 版本：留空或 latest = 自动取 kenzok8 dae-src 最新；也可写 2026.11.28 之类钉死'
         required: false
         default: 'latest'
 
@@ -53,48 +54,65 @@ jobs:
     - name: Checkout
       uses: actions/checkout@v7
 
-    # dae 的 OpenWrt 包是 PKG_VERSION + PKG_HASH 成对使用的，只改版本号必然校验失败。
-    # 这里把两件事都交给上游：版本来自 releases/latest（或手动钉死的那个 tag），
-    # 校验值直接取同一 release 里的 dae-full-src.zip.dgst，永不手抄。
-    - name: Resolve dae version and checksum
+    # kenzok8 的 dae-src 源码包按日期发版，文件名形如
+    #   dae-src-2026.11.28-2d74a9d47178.tar.gz
+    # 版本号与完整 sha256 必须成对使用（只改一个 make download 必然校验失败）。
+    # GitHub release 的 asset 自带 digest: sha256:<64位>，直接取，不手抄。
+    - name: Resolve dae version and checksum (kenzok8)
       id: dae
       run: |
         set -euo pipefail
 
         REQ="$DAE_VERSION_REQUEST"
+
+        # 取 dae-src 这个 tag 下的全部源码包 asset（JSON 一次性拿到 name + digest）
+        ASSETS=$(curl -fsSL --retry 5 --retry-delay 3 \
+                   -H 'Accept: application/vnd.github+json' \
+                   https://api.github.com/repos/kenzok8/openwrt-daede/releases/tags/dae-src)
+
         case "$REQ" in
           ""|latest|LATEST|Latest)
-            # 不用 jq：runner 上虽然有，但纯 sed 更少依赖，也方便本地复跑
-            TAG=$(curl -fsSL --retry 5 --retry-delay 3 \
-                    -H 'Accept: application/vnd.github+json' \
-                    https://api.github.com/repos/daeuniverse/dae/releases/latest \
-                  | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-                  | head -n 1)
+            # 取文件名里日期最大的那个（列表按上传时间，取第一行 dae-src 即可；
+            # kenzok8 把最新的放在最前，这里再按名字排序兜底）
+            NAME=$(printf '%s\n' "$ASSETS" \
+                     | sed -n 's/.*"name": "\(dae-src-[^"]*\.tar\.gz\)".*/\1/p' \
+                     | sort -r | head -n 1)
             ;;
           *)
-            TAG="$REQ"
-            case "$TAG" in v*) ;; *) TAG="v$TAG" ;; esac
+            # 钉版本：按用户给的日期前缀匹配（如 2026.11.28）
+            NAME=$(printf '%s\n' "$ASSETS" \
+                     | sed -n "s/.*\"name\": \"\(dae-src-${REQ}-[^\"]*\.tar\.gz\)\".*/\1/p" \
+                     | sort -r | head -n 1)
             ;;
         esac
 
-        if [ -z "${TAG:-}" ] || [ "$TAG" = "null" ]; then
-          echo "::error::无法解析 dae 版本（请求值: ${REQ}）"
+        if [ -z "${NAME:-}" ]; then
+          echo "::error::无法在 kenzok8 dae-src release 中找到版本（请求值: ${REQ}）"
           exit 1
         fi
-        VER="${TAG#v}"
 
-        # .dgst 是上游 release 附带的校验清单，格式：<hash>  <文件名>  <算法>
-        DGST=$(curl -fsSL --retry 5 --retry-delay 3 \
-                 "https://github.com/daeuniverse/dae/releases/download/${TAG}/dae-full-src.zip.dgst")
-        SHA=$(printf '%s\n' "$DGST" | awk '$2=="dae-full-src.zip" && $3=="sha256"{print $1; exit}')
+        # 从文件名取版本：dae-src-<ver>-<short>.tar.gz
+        VER=$(printf '%s' "$NAME" | sed -E 's/^dae-src-([0-9]+\.[0-9]+\.[0-9]+)-[0-9a-f]+\.tar\.gz$/\1/')
+        if [ -z "$VER" ]; then
+          echo "::error::无法从源码包名解析版本: ${NAME}"
+          exit 1
+        fi
+
+        # 同一 asset 的 digest 字段：sha256:<64 hex>
+        SHA=$(printf '%s\n' "$ASSETS" \
+                | awk -v n="$NAME" '
+                    /"name":/ { cur=$0; sub(/.*"name": "/,"",cur); sub(/".*/,"",cur) }
+                    /"digest": "sha256:/ && cur==n {
+                      line=$0; sub(/.*"digest": "sha256:/,"",line); sub(/".*/,"",line); print line; exit
+                    }')
         if [ "${#SHA}" -ne 64 ]; then
-          echo "::error::未能从 ${TAG} 的 dae-full-src.zip.dgst 取到 sha256"
-          printf '%s\n' "$DGST" | head -n 5
+          echo "::error::未能从 kenzok8 release 取到 ${NAME} 的 sha256（长度 ${#SHA}）"
           exit 1
         fi
 
-        echo "dae 版本: ${VER}"
-        echo "dae 源码 sha256: ${SHA}"
+        echo "kenzok8 dae 版本: ${VER}"
+        echo "源码包: ${NAME}"
+        echo "源码 sha256: ${SHA}"
         {
           echo "DAE_VERSION=${VER}"
           echo "DAE_SHA256=${SHA}"
@@ -124,6 +142,19 @@ jobs:
         git clone $REPO_URL -b $REPO_BRANCH openwrt
         ln -sf /workdir/openwrt $GITHUB_WORKSPACE/openwrt
 
+    - name: Install kenzok8 dae packages into source tree
+      run: |
+        # 本仓库 package/ 下是 kenzok8/small 的 dae 与 luci-app-daede（含 patches/files）。
+        # openwrt/package/ 已存在，所以要用 cp -a 合并子目录，不能 mv 整个目录。
+        for p in dae luci-app-daede; do
+          [ -d "package/$p" ] || { echo "::error::仓库缺少 package/$p"; exit 1; }
+          rm -rf "openwrt/package/$p"
+          cp -a "package/$p" "openwrt/package/$p"
+          echo "  已安装 openwrt/package/$p"
+        done
+        # 打印关键文件，便于确认 patches/init 都在
+        ls openwrt/package/dae/ openwrt/package/dae/files/ openwrt/package/luci-app-daede/ | head -30
+
     - name: Load custom feeds
       run: |
         [ -e $FEEDS_CONF ] && mv $FEEDS_CONF openwrt/feeds.conf.default
@@ -151,7 +182,7 @@ jobs:
       run: |
         cd openwrt
         echo "== dae 包定义 =="
-        sed -n '/^PKG_VERSION:=/p;/^PKG_HASH:=/p;/^PKG_SOURCE_URL:=/p' feeds/packages/net/dae/Makefile
+        sed -n '/^PKG_VERSION:=/p;/^PKG_HASH:=/p;/^PKG_SOURCE:=/p' package/dae/Makefile
 
         echo "== make defconfig =="
         make defconfig
@@ -176,11 +207,14 @@ jobs:
         # 这个 depends 会被 metadata.pl 搬到 PACKAGE_dae 上；它为 n 时
         # PACKAGE_dae 直接隐形，.config 里的 =y 会被 defconfig 静默丢弃。
         check "CONFIG_KERNEL_XDP_SOCKETS=y"
-        # LuCI 面板与中文语言包。feeds 里有 luci-app-dae，但默认不选，
-        # 漏了它固件照常能编、dae 也能跑，只是网页上没有入口，很难发现。
-        check "CONFIG_PACKAGE_luci-app-dae=y"
-        check "CONFIG_PACKAGE_luci-i18n-dae-zh-cn=y"
+        # LuCI 面板：kenzok8 的 luci-app-daede（dae 后端）。它默认后端是 daed，
+        # 必须显式选 dae 后端；面板自带中文 lmo，无独立 i18n 包。
+        check "CONFIG_PACKAGE_luci-app-daede=y"
+        check "CONFIG_PACKAGE_luci-app-daede_dae=y"
         check "CONFIG_LUCI_LANG_zh_Hans=y"
+        # geo 数据：kenzok8 dae 用 v2ray-geoip/geosite，不是官方 dae-geoip/geosite
+        check "CONFIG_PACKAGE_v2ray-geoip=y"
+        check "CONFIG_PACKAGE_v2ray-geosite=y"
         if grep -qx "# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set" .config; then
           echo "  OK   CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set"
         else
@@ -204,27 +238,33 @@ jobs:
           echo "::endgroup::"
         fi
 
-        # LuCI 面板缺失有两种典型原因：feeds 里没有这个应用（feed 未安装），
-        # 或者 LUCI_LANG_zh_Hans 没开导致 i18n 包不生成。分别打出来。
-        if ! grep -qx "CONFIG_PACKAGE_luci-app-dae=y" .config; then
-          echo "::group::luci-app-dae 符号诊断"
+        # 面板缺失的典型原因：包没拷进 package/、或后端 config 符号选错。
+        if ! grep -qx "CONFIG_PACKAGE_luci-app-daede=y" .config; then
+          echo "::group::luci-app-daede 符号诊断"
           echo "-- 实际值 --"
-          grep -nE "^#? ?CONFIG_(PACKAGE_luci-app-dae|PACKAGE_luci-i18n-dae-zh-cn|LUCI_LANG_zh_Hans)" .config || true
-          echo "-- package/feeds/luci/luci-app-dae 是否存在 --"
-          ls -ld package/feeds/luci/luci-app-dae 2>&1 || true
-          echo "-- tmp/.config-package.in 里的 PACKAGE_luci-app-dae 定义 --"
+          grep -nE "^#? ?CONFIG_(PACKAGE_luci-app-daede|PACKAGE_luci-app-daede_dae|LUCI_LANG_zh_Hans)" .config || true
+          echo "-- package/luci-app-daede 是否存在 --"
+          ls -ld package/luci-app-daede 2>&1 || true
           if [ -f tmp/.config-package.in ]; then
-            grep -n -A 12 "^config PACKAGE_luci-app-dae$" tmp/.config-package.in \
-              || echo "(没找到该符号：feeds 里没有该应用，检查 feeds.conf.default 是否含 luci feed)"
-          else
-            echo "(tmp/.config-package.in 不存在)"
+            grep -n -A 12 "^config PACKAGE_luci-app-daede$" tmp/.config-package.in \
+              || echo "(没找到该符号：检查 Install kenzok8 步骤是否成功)"
           fi
           echo "::endgroup::"
         fi
 
-        echo "== 建议项（缺了只告警） =="
-        for s in CONFIG_PACKAGE_dae-geoip=y CONFIG_PACKAGE_dae-geosite=y; do
+        echo "== geo 数据包（kenzok8 dae 用 v2ray 系列） =="
+        for s in CONFIG_PACKAGE_v2ray-geoip=y CONFIG_PACKAGE_v2ray-geosite=y; do
           grep -qx "$s" .config && echo "  OK   $s" || echo "::warning::缺少 $s，geoip/geosite 规则将无数据文件可用"
+        done
+        echo "== 禁止项：官方 dae 面板/geo 包与 daed 不得混入 =="
+        for s in CONFIG_PACKAGE_luci-app-dae=y CONFIG_PACKAGE_dae-geoip=y \
+                 CONFIG_PACKAGE_dae-geosite=y CONFIG_PACKAGE_daed=y; do
+          if grep -qx "$s" .config; then
+            echo "::error::$s 被拉入，kenzok8 dae 配方不应包含它"
+            fail=1
+          else
+            echo "  OK   未选中 $s"
+          fi
         done
 
         # make defconfig 会静默丢掉依赖不满足的符号（feed 里没这个包、内核版本不匹配等），
@@ -304,7 +344,7 @@ jobs:
 
         # 包编出来 ≠ 进了固件。manifest 是镜像内实际装了什么的最直接证据。
         # 格式随 apk/opkg 不同，用三种写法都认的模式（dae - x / dae x / dae-x），
-        # 但要求 dae 后面紧跟空格、冒号或「-数字」，避免把 dae-geoip 当成 dae。
+        # 但要求 dae 后面紧跟空格、冒号或「-数字」，避免把 daed / dae-geoip 当成 dae。
         echo "== 镜像 manifest 里的 dae =="
         MANIFEST=$(ls bin/targets/*/*/*.manifest 2>/dev/null | head -n 1)
         MAN_RE="^dae[[:space:]]|^dae:|^dae[-_][0-9]"
@@ -320,12 +360,12 @@ jobs:
           # LuCI 面板 + 中文语言包。这两项缺了不影响 dae 运行，但网页上没有入口，
           # 属于「编成功了却不好用」的典型，必须在 CI 里卡住。
           echo "== 镜像 manifest 里的 dae LuCI =="
-          for p in luci-app-dae luci-i18n-dae-zh-cn; do
+          for p in luci-app-daede; do
             if grep -qE "^${p}[[:space:]]" "$MANIFEST"; then
               grep -E "^${p}[[:space:]]" "$MANIFEST" | sed 's/^/  /'
               echo "  OK   $p"
             else
-              echo "::error::${MANIFEST} 里没有 ${p}，网页上不会有 dae 入口"
+              echo "::error::${MANIFEST} 里没有 ${p}，网页上不会有 dae 面板入口"
               fail=1
             fi
           done
@@ -391,11 +431,13 @@ jobs:
         echo "release_tag=$(date +"%Y.%m.%d-%H%M")" >> $GITHUB_OUTPUT
         touch release.txt
         {
-          echo "**dae ${DAE_VERSION}** · ImmortalWrt ${REPO_BRANCH}"
+          echo "**dae ${DAE_VERSION} (kenzok8/small)** · ImmortalWrt ${REPO_BRANCH}"
           echo ""
+          echo "- dae 源码：kenzok8/openwrt-daede 的 dae-src ${DAE_VERSION}（含 kenzok8 的 patches/init）"
+          echo "- 面板：kenzok8 luci-app-daede，后端为 dae；不含 daed / passwall / passwall2"
+          echo "- geo 数据：v2ray-geoip / v2ray-geosite"
           echo "- 内核已开启 BTF / BPF_EVENTS（dae 的 eBPF CO-RE 依赖）"
           echo "- 配置基线：\`${CONFIG_FILE}\`，默认管理地址 192.168.2.1"
-          echo "- 代理方案只有 dae，不含 passwall / passwall2（及其 sing-box 等组件）"
           echo "- /etc/dae/config.dae 与 /etc/config/dae 是 conffiles，sysupgrade 会保留原文件"
           echo "- 单独替换 dae 可用本次构建产出的 apk：\`apk add --allow-untrusted dae-${DAE_VERSION}-r1.apk\`"
         } >> release.txt
