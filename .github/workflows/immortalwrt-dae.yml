@@ -146,12 +146,15 @@ jobs:
       run: |
         # 本仓库 package/ 下是 kenzok8/small 的 dae 与 luci-app-daede（含 patches/files）。
         # openwrt/package/ 已存在，所以要用 cp -a 合并子目录，不能 mv 整个目录。
-        for p in dae luci-app-daede; do
+        # daed 只提供 files/daed.config 模板给 luci-app-daede 的 "恢复默认" 功能用，
+        # 没有 Makefile，不会被编译/安装——本配方仍然只有 dae 后端。
+        for p in dae daed luci-app-daede; do
           [ -d "package/$p" ] || { echo "::error::仓库缺少 package/$p"; exit 1; }
           rm -rf "openwrt/package/$p"
           cp -a "package/$p" "openwrt/package/$p"
           echo "  已安装 openwrt/package/$p"
         done
+        [ -f openwrt/package/daed/files/daed.config ] || { echo "::error::缺少 daed.config 模板，luci-app-daede 安装会失败"; exit 1; }
         # 打印关键文件，便于确认 patches/init 都在
         ls openwrt/package/dae/ openwrt/package/dae/files/ openwrt/package/luci-app-daede/ | head -30
 
@@ -411,7 +414,7 @@ jobs:
 
     - name: Organize files
       id: organize
-      if: env.UPLOAD_FIRMWARE == 'true' && !cancelled()
+      if: steps.compile.outputs.status == 'success' && env.UPLOAD_FIRMWARE == 'true' && !cancelled()
       run: |
         cd openwrt/bin/targets/*/*
         mkdir -p firmware
@@ -438,7 +441,7 @@ jobs:
 
     - name: Generate release tag
       id: tag
-      if: env.UPLOAD_RELEASE == 'true' && !cancelled()
+      if: steps.compile.outputs.status == 'success' && steps.organize.outputs.status == 'success' && env.UPLOAD_RELEASE == 'true' && !cancelled()
       run: |
         echo "release_tag=$(date +"%Y.%m.%d-%H%M")" >> $GITHUB_OUTPUT
         touch release.txt
@@ -477,7 +480,7 @@ jobs:
 
     - name: Remove old Releases
       uses: actions/github-script@v9
-      if: env.UPLOAD_RELEASE == 'true' && !cancelled()
+      if: steps.compile.outputs.status == 'success' && steps.organize.outputs.status == 'success' && env.UPLOAD_RELEASE == 'true' && !cancelled()
       env:
         GITHUB_TOKEN: ${{ secrets.ACTIONS_TRIGGER_PAT }}
       with:

@@ -111,6 +111,10 @@ workflow 在 `make defconfig` 之后逐项核对以上符号，缺一项就以 `
 - 运行期：`/etc/config/daede` 里 `option active_backend 'dae'`（本仓库已把默认值从
   `daed` 改成 `dae`），首次刷机即为 dae 面板。
 
+面板的 Makefile 还会无条件安装 `/usr/share/luci-app-daede/defaults/daed` 模板（给
+"恢复默认" 功能用），所以仓库里保留了 `package/daed/files/daed.config` 这一个模板文件。
+它**没有 Makefile，不会被编译或安装**，固件里仍然只有 dae 后端。
+
 **首次刷机后的一个坑**：`/etc/dae/config.dae` 不是包提供的文件（包里只装 `example.dae`），
 而 UCI 默认 `enabled '0'`。正确顺序是先进面板把配置（`lan_interface` 改成 `br-lan`、
 按需加订阅和分组）**保存**，再回设置页打开启用。直接启用而不先保存，会因为
